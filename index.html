@@ -76,6 +76,13 @@
   .row2 { display:flex; gap:8px; } .row2 > div { flex:1; }
   .herbrow { display:flex; gap:6px; margin-bottom:6px; } .herbrow input:first-child { flex:2; } .herbrow input:nth-child(2) { flex:1; } .herbrow button { flex:none; }
   .actions { display:flex; gap:8px; margin-top:16px; } .actions button { flex:1; padding:12px; }
+  .bell { position:relative; }
+  .bell b { position:absolute; top:0; right:0; background:var(--red); color:#fff; font-size:11px; border-radius:999px; min-width:16px; height:16px; line-height:16px; text-align:center; padding:0 4px; }
+  .rev { border:1px solid var(--line); border-radius:10px; padding:10px 12px; margin-top:10px; }
+  .rev.new { border-color:var(--markline); box-shadow:inset 3px 0 0 var(--markline); }
+  .rev h4 { margin:0; font-size:15px; } .rev .meta { color:var(--sub); font-size:12px; margin:2px 0 6px; }
+  .rev ul { margin:4px 0 0; padding-left:18px; font-size:14px; } .rev li { margin:4px 0; }
+  .add { background:#e5f4ea; border-radius:3px; padding:0 2px; } .del { background:#fbe4e4; text-decoration:line-through; border-radius:3px; padding:0 2px; }
   #toast { position:fixed; left:50%; bottom:calc(env(safe-area-inset-bottom) + 24px); transform:translateX(-50%); background:var(--fg); color:#fff; padding:10px 16px; border-radius:10px; font-size:14px; opacity:0; pointer-events:none; transition:opacity .2s; z-index:50; max-width:90vw; }
   #toast.on { opacity:1; } #toast.bad { background:var(--red); }
 </style>
@@ -83,6 +90,7 @@
 <body>
 <header>
   <h1>漢方くらべ</h1>
+  <button class="icon bell hidden" id="bellBtn" title="改訂のお知らせ">🔔<b id="bellN" class="hidden"></b></button>
   <button class="icon hidden" id="addBtn" title="製品を追加">＋</button>
   <button class="icon hidden" id="menuBtn" title="設定">⋯</button>
 </header>
@@ -152,13 +160,26 @@
       <label>効能又は効果</label><textarea id="eEff"></textarea>
       <label>用法及び用量</label><textarea id="eUse"></textarea>
       <div class="row2"><div><label>薬価</label><input id="ePrice" placeholder="例：10.30円/g"></div><div><label>薬価の出どころ</label><input id="ePriceSrc" placeholder="例：薬価基準 2026年4月"></div></div>
+      <label>使用上の注意</label><textarea id="eCaut" style="min-height:120px"></textarea>
       <label>性状</label><input id="eApp">
       <div class="row2"><div><label>承認番号</label><input id="eAppr"></div><div><label>改訂年月</label><input id="eRev"></div></div>
       <label>出典のURL</label><input id="eUrl" type="url">
       <label>メモ</label><input id="eNote">
+      <button id="eNew" class="hidden" style="width:100%;margin-top:14px">新しい版の添付文書を読み込む（前の版との違いを残す）</button>
       <div class="actions"><button id="eDel" class="hidden" style="color:var(--red)">消す</button><button class="primary" id="eSave">保存</button></div>
       <div class="err" id="eErr"></div>
     </div>
+  </div>
+</dialog>
+
+<!-- 改訂のお知らせ -->
+<dialog id="revs">
+  <div class="sheet">
+    <div class="shead"><h3>改訂のお知らせ</h3><button class="icon" data-close>✕</button></div>
+    <p class="hint">登録した製品の添付文書を毎週月曜の朝6時に確かめて、前の版から変わったところだけを出します。新しい版を自分で読み込み直したときも、ここに残ります。</p>
+    <div class="actions" style="margin-top:6px"><button id="checkNow">今すぐ確かめる</button></div>
+    <p class="hint" id="checkInfo"></p>
+    <div id="revList"></div>
   </div>
 </dialog>
 
@@ -195,7 +216,7 @@ const sb = supabase.createClient(SB_URL, "sb_publishable_5KRsDfHG07lsUL7uUr6zpQ_
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
 const toast = (t, bad=false, ms=2800) => { const e=$("toast"); e.textContent=t; e.classList.toggle("bad", bad); e.classList.add("on"); clearTimeout(e._t); e._t=setTimeout(()=>e.classList.remove("on"), ms); };
-const show = id => { for (const s of ["login","home"]) $(s).classList.toggle("hidden", s!==id); for (const b of ["menuBtn","addBtn"]) $(b).classList.toggle("hidden", id!=="home"); };
+const show = id => { for (const s of ["login","home"]) $(s).classList.toggle("hidden", s!==id); for (const b of ["menuBtn","addBtn","bellBtn"]) $(b).classList.toggle("hidden", id!=="home"); };
 for (const b of document.querySelectorAll("[data-close]")) b.onclick = () => b.closest("dialog").close();
 for (const d of document.querySelectorAll("dialog")) d.addEventListener("click", e => { if (e.target === d) d.close(); });
 for (const t of ["gesturestart","gesturechange"]) document.addEventListener(t, e => e.preventDefault(), { passive:false });
@@ -310,10 +331,10 @@ function render() {
   if (herbDiff.length) diffNames.push("生薬：" + herbDiff.join("・"));
 
   group("効能・用法");
-  for (const [label, k] of [["効能又は効果","efficacy"],["用法及び用量","usage"]]) {
+  for (const [label, k] of [["効能又は効果","efficacy"],["用法及び用量","usage"],["使用上の注意","precautions"]]) {
     const { diff, html } = markText(P.map(p => p[k]));
     if (diff) diffNames.push(label.slice(0, 2));
-    rows.push(`<tr><th>${label}</th>${html.map(h => `<td style="min-width:200px">${h}</td>`).join("")}</tr>`);
+    rows.push(`<tr><th>${label}</th>${html.map(h => `<td style="min-width:200px${k === "precautions" ? ";white-space:pre-wrap;font-size:13px" : ""}">${h}</td>`).join("")}</tr>`);
   }
 
   group("出典");
@@ -338,8 +359,9 @@ for (const b of document.querySelectorAll("[data-tab]")) b.onclick = () => {
   for (const x of document.querySelectorAll("[data-tab]")) x.classList.toggle("on", x === b);
   for (const p of document.querySelectorAll("[data-pane]")) p.classList.toggle("hidden", p.dataset.pane !== tab);
 };
+let reimport = false;
 $("addBtn").onclick = () => {
-  editing = null; $("addTitle").textContent = "製品を追加"; $("aErr").textContent = "";
+  editing = null; reimport = false; $("addTitle").textContent = "製品を追加"; $("aErr").textContent = "";
   $("addStep1").classList.remove("hidden"); $("addStep2").classList.add("hidden");
   $("add").showModal();
 };
@@ -353,7 +375,11 @@ $("readBtn").onclick = async () => {
     else { body.text = $("aText").value; body.source_url = $("aTextUrl").value.trim() || null; }
   } catch (e) { $("aErr").textContent = e.message; return; }
   btn.disabled = true; btn.innerHTML = `<span class="spin"></span> 読み取り中…（30秒ほど）`;
-  try { const d = await api(body); fillForm(d.product); }
+  try {
+    const d = await api(body);
+    if (editing && reimport) d.product = { ...d.product, id:editing.id, formula:editing.formula, maker:d.product.maker || editing.maker, price:editing.price, price_source:editing.price_source, note:editing.note };
+    fillForm(d.product);
+  }
   catch (e) { $("aErr").textContent = e.message; }
   finally { btn.disabled = false; btn.textContent = "読み取る"; }
 };
@@ -365,24 +391,31 @@ function herbRow(h = { name:"", g:"" }) {
 }
 $("eHerbAdd").onclick = () => $("eHerbs").appendChild(herbRow());
 const F = { eFormula:"formula", eMaker:"maker", eName:"product_name", eNumber:"number", eForm:"form", eDose:"daily_dose_g", eExt:"extract_g", eDoseText:"daily_dose_text",
-  eExtText:"extract_text", eEff:"efficacy", eUse:"usage", ePrice:"price", ePriceSrc:"price_source", eApp:"appearance", eAppr:"approval_no", eRev:"revised", eUrl:"source_url", eNote:"note" };
+  eExtText:"extract_text", eEff:"efficacy", eUse:"usage", eCaut:"precautions", ePrice:"price", ePriceSrc:"price_source", eApp:"appearance", eAppr:"approval_no", eRev:"revised", eUrl:"source_url", eNote:"note" };
 let draft = {};
 function fillForm(p) {
   draft = { ...p };
   for (const [id, k] of Object.entries(F)) $(id).value = p[k] ?? "";
   $("eHerbs").innerHTML = ""; for (const h of (p.herbs || [])) $("eHerbs").appendChild(herbRow(h));
   $("eSrc").textContent = `${p.source_kind || "手入力"}・取得 ${jstDate(p.fetched_at) || "今日"}。読み取りが正しいか、元の添付文書と見比べてから保存してください。`;
-  $("eDel").classList.toggle("hidden", !p.id); $("eErr").textContent = "";
+  $("eDel").classList.toggle("hidden", !p.id); $("eNew").classList.toggle("hidden", !p.id || reimport); $("eErr").textContent = "";
+  if (reimport) $("eSrc").textContent += "　保存すると、前の版との違いが「改訂のお知らせ」に残ります。";
   $("addStep1").classList.add("hidden"); $("addStep2").classList.remove("hidden");
 }
-function openEdit(p) { editing = p; $("addTitle").textContent = "中身を見る・直す"; fillForm(p); $("add").showModal(); }
+$("eNew").onclick = () => {
+  reimport = true; $("addTitle").textContent = "新しい版を読み込む"; $("aErr").textContent = "";
+  if (editing?.source_url) $("aUrl").value = editing.source_url;
+  $("addStep1").classList.remove("hidden"); $("addStep2").classList.add("hidden");
+};
+function openEdit(p) { editing = p; reimport = false; $("addTitle").textContent = "中身を見る・直す"; fillForm(p); $("add").showModal(); }
 $("eSave").onclick = async () => {
   const p = { ...draft };
   for (const [id, k] of Object.entries(F)) p[k] = $(id).value.trim();
   p.herbs = [...$("eHerbs").children].map(r => { const [n, g] = r.querySelectorAll("input"); return { name:n.value.trim(), g:g.value.trim() === "" ? null : +g.value }; }).filter(h => h.name);
   const btn = $("eSave"); btn.disabled = true;
   try {
-    const d = await api({ action:"save", product:p });
+    const d = await api({ action:"save", product:p, reimport });
+    if (reimport) loadRevisions();
     toast("保存しました"); $("add").close();
     await loadFormulas(); $("q").value = d.product.formula; compare();
   } catch (e) { $("eErr").textContent = e.message; }
@@ -392,6 +425,43 @@ $("eDel").onclick = async () => {
   if (!draft.id || !confirm(`「${draft.product_name}」を消しますか？`)) return;
   try { await api({ action:"remove", id:draft.id }); toast("消しました"); $("add").close(); await loadFormulas(); compare(); }
   catch (e) { $("eErr").textContent = e.message; }
+};
+
+// ===== 改訂のお知らせ =====
+let revData = null;
+async function loadRevisions() {
+  try {
+    revData = await api({ action:"revisions" });
+    $("bellN").textContent = revData.unseen; $("bellN").classList.toggle("hidden", !revData.unseen);
+  } catch {}
+}
+function changeHtml(c) {
+  if (c.before !== undefined || c.after !== undefined) return `<li><b>${esc(c.label)}</b>：<span class="del">${esc(c.before ?? "")}</span> → <span class="add">${esc(c.after ?? "")}</span></li>`;
+  return `<li><b>${esc(c.label)}</b>：${(c.removed || []).map(x => `<span class="del">${esc(x)}</span>`).join(" ")} ${(c.added || []).map(x => `<span class="add">${esc(x)}</span>`).join(" ")}</li>`;
+}
+function renderRevs() {
+  const R = revData?.revisions || [];
+  const last = (revData?.checks || []).find(x => x.checked_at);
+  $("checkInfo").textContent = last ? `最後に確かめた日：${jstDate(last.checked_at)}` : "まだ一度も確かめていません。";
+  const bad = (revData?.checks || []).filter(x => x.check_note && x.check_note !== "変わりなし" && x.check_note !== "改訂あり");
+  $("revList").innerHTML = (bad.length ? `<p class="hint">自動で確かめられなかった製品：${bad.map(x => esc(x.product_name) + "（" + esc(x.check_note) + "）").join("、")}。新しい版の添付文書を、製品の画面から読み込み直してください。</p>` : "") +
+    (R.length ? R.map(r => `<div class="rev ${r.seen ? "" : "new"}"><h4>${esc(r.maker || "")} ${esc(r.product_name || "")}</h4>
+      <div class="meta">${jstDate(r.detected_at)}・${esc(r.how || "")}${r.old_revised || r.new_revised ? `・${esc(r.old_revised || "?")} → ${esc(r.new_revised || "?")}` : ""}</div>
+      <ul>${(r.changes || []).map(changeHtml).join("")}</ul></div>`).join("") : `<div class="empty">まだ改訂のお知らせはありません。</div>`);
+}
+$("bellBtn").onclick = async () => {
+  $("revList").innerHTML = `<div class="empty"><span class="spin"></span></div>`; $("revs").showModal();
+  await loadRevisions(); renderRevs();
+  if (revData?.unseen) { try { await api({ action:"seenRevisions" }); $("bellN").classList.add("hidden"); } catch {} }
+};
+$("checkNow").onclick = async () => {
+  const b = $("checkNow"); b.disabled = true; b.innerHTML = `<span class="spin"></span> 確かめています…（1〜2分）`;
+  try {
+    const r = await api({ action:"checkNow" });
+    toast(`変わりなし ${r.same + r.checked}件・改訂あり ${r.changed}件${r.error ? `・読めず ${r.error}件` : ""}${r.later ? `・残り ${r.later}件は次の回` : ""}`, false, 5000);
+    await loadRevisions(); renderRevs(); if (current) compare();
+  } catch (e) { toast(e.message, true, 5000); }
+  finally { b.disabled = false; b.textContent = "今すぐ確かめる"; }
 };
 
 // ===== ログイン =====
@@ -452,7 +522,7 @@ $("pBtn").onclick = async () => {
 };
 
 async function start() {
-  show("home"); await loadFormulas();
+  show("home"); loadRevisions(); await loadFormulas();
   if (!$("q").value && formulas.length) { $("q").value = formulas[0].formula; compare(); }
 }
 sb.auth.getSession().then(({ data }) => { if (data.session) start(); else show("login"); });

@@ -8,6 +8,10 @@
 // 読み込みに行くのは PMDA（pmda.go.jp）と厚労省（mhlw.go.jp）だけ。
 //   prices（読み込んだ薬価の基準日と件数）/ pricesUpload（画面で読んだ厚労省Excelの行を保存）/ pricesUrl（厚労省のExcelのURLから読む）
 // 薬価は厚労省の「薬価基準収載品目リスト」（Excel）から。販売名で製品に結びつける。手で入れた薬価があればそちらを優先。
+//   revisions（改訂のお知らせ）/ seenRevisions（既読にする）/ checkNow（今すぐ改訂を確かめる）
+// 改訂見張り: 定期実行（pg_cron、毎週月曜 6:00 JST）から。ヘッダー x-cron-key が kk_config.cron_key と同じときだけ。
+//   登録した製品の出典（PMDAのページ）を1件ずつ間をあけて読み、前回から変わっていたら項目ごとの違いを kk_revisions に残す。
+//   手で新しい版を入れ直したとき（save で id あり）も、前の中身との違いを残す。
 // 使うシークレット: ALLOWED_EMAIL / ANTHROPIC_API_KEY（ほかのアプリと共通）
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
@@ -15,7 +19,7 @@ import * as XLSX from "npm:xlsx@0.18.5";
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-cron-key",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
 const json = (body: unknown, status = 200) =>
@@ -131,7 +135,12 @@ const toB64 = (buf: ArrayBuffer) => {
   for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode(...b.subarray(i, i + 0x8000));
   return btoa(s);
 };
-async function fetchPmda(url: string): Promise<{ text?: string; pdf?: string; url: string }> {
+async function sha256(data: string | ArrayBuffer) {
+  const buf = typeof data === "string" ? new TextEncoder().encode(data) : new Uint8Array(data);
+  const h = await crypto.subtle.digest("SHA-256", buf);
+  return [...new Uint8Array(h)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+async function fetchPmda(url: string): Promise<{ text?: string; pdf?: string; url: string; hash: string }> {
   const get = (u: string) => fetch(u, { headers: { "User-Agent": "Mozilla/5.0 (kampo-kurabe personal use)", "Accept-Language": "ja" }, redirect: "follow" });
   const r = await get(url);
   if (!r.ok) throw new Error(`PMDAのページを開けませんでした（${r.status}）`);
@@ -141,7 +150,7 @@ async function fetchPmda(url: string): Promise<{ text?: string; pdf?: string; ur
   if (ct.includes("pdf")) {
     const buf = await r.arrayBuffer();
     if (buf.byteLength > 15e6) throw new Error("PDFが大きすぎます");
-    return { pdf: toB64(buf), url: finalUrl };
+    return { pdf: toB64(buf), url: finalUrl, hash: await sha256(buf) };
   }
   const html = await r.text();
   const text = htmlText(html);
@@ -152,12 +161,12 @@ async function fetchPmda(url: string): Promise<{ text?: string; pdf?: string; ur
       const pu = new URL(m[1].replace(/&amp;/g, "&"), finalUrl).toString();
       if (okUrl(pu)) {
         const r2 = await get(pu);
-        if (r2.ok && (r2.headers.get("content-type") ?? "").includes("pdf")) return { pdf: toB64(await r2.arrayBuffer()), url: pu };
+        if (r2.ok && (r2.headers.get("content-type") ?? "").includes("pdf")) { const b2 = await r2.arrayBuffer(); return { pdf: toB64(b2), url: pu, hash: await sha256(b2) }; }
       }
     }
   }
   if (text.length < 200) throw new Error("ページから文章を読み取れませんでした。PDFを選ぶか、文章を貼り付けてください");
-  return { text: text.slice(0, 120000), url: finalUrl };
+  return { text: text.slice(0, 120000), url: finalUrl, hash: await sha256(text) };
 }
 
 // ── AIで添付文書の項目を読み取る ──
@@ -179,7 +188,8 @@ const PROMPT = `次は医療用漢方エキス製剤の添付文書です。書�
  "efficacy": "効能又は効果（全文そのまま）",
  "usage": "用法及び用量（全文そのまま）",
  "price": "薬価（書いてあれば。例: 10.30円/g）",
- "revised": "作成・改訂年月（例: 2023年7月改訂（第1版））"
+ "revised": "作成・改訂年月（例: 2023年7月改訂（第1版））",
+ "precautions": "使用上の注意（警告・禁忌・重要な基本的注意・特定の背景を有する患者に関する注意・相互作用・副作用・その他の注意）の本文を、見出しをつけてそのまま。なければ null"
 }
 herbs は書いてある順に、生薬名とg数をすべて入れてください。`;
 
@@ -194,7 +204,7 @@ async function extract(src: { text?: string; pdf?: string }) {
   const r = await fetch("https://api.anthropic.com/v1/messages", {
     method: "POST",
     headers: { "x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json" },
-    body: JSON.stringify({ model, max_tokens: 8000, messages: [{ role: "user", content }] }),
+    body: JSON.stringify({ model, max_tokens: 16000, messages: [{ role: "user", content }] }),
   });
   const d = await r.json();
   if (!r.ok) throw new Error("AIの読み取りに失敗しました：" + (d?.error?.message ?? r.status));
@@ -208,7 +218,7 @@ async function extract(src: { text?: string; pdf?: string }) {
 }
 
 const COLS = ["formula", "maker", "maker_full", "product_name", "number", "approval_no", "form", "appearance", "daily_dose_g", "daily_dose_text",
-  "extract_g", "extract_text", "herbs", "efficacy", "usage", "price", "price_source", "revised", "source_url", "source_kind", "fetched_at", "note"];
+  "extract_g", "extract_text", "herbs", "efficacy", "usage", "price", "price_source", "revised", "source_url", "source_kind", "fetched_at", "note", "precautions", "snapshot_hash"];
 function clean(p: Record<string, unknown>) {
   const o: Record<string, unknown> = {};
   for (const c of COLS) if (p[c] !== undefined) o[c] = p[c] === "" ? null : p[c];
@@ -218,9 +228,96 @@ function clean(p: Record<string, unknown>) {
   return o;
 }
 
+// ── 前の版との違い ──
+const FIELDS: [string, string][] = [["revised", "改訂"], ["form", "剤形"], ["daily_dose_text", "1日量"], ["extract_g", "エキス量（g）"], ["herbs", "構成生薬"],
+  ["efficacy", "効能又は効果"], ["usage", "用法及び用量"], ["precautions", "使用上の注意"], ["appearance", "性状"], ["approval_no", "承認番号"]];
+const flat = (v: unknown) => String(v ?? "").normalize("NFKC").replace(/\s/g, "");
+const pieces = (t: unknown) => String(t ?? "").normalize("NFKC").replace(/\s+/g, "").split(/(?<=[、。；;\n])/).map((x) => x.trim()).filter(Boolean);
+type Change = { label: string; before?: string | null; after?: string | null; added?: string[]; removed?: string[] };
+function diffProducts(o: Record<string, unknown>, n: Record<string, unknown>): Change[] {
+  const out: Change[] = [];
+  for (const [k, label] of FIELDS) {
+    const a = o[k], b = n[k];
+    if (b === null || b === undefined || b === "") continue; // 新しい方で読み取れなかった項目は比べない
+    if (k === "herbs") {
+      const ha = new Map(((a as { name: string; g: number }[]) ?? []).map((h) => [flat(h.name), h]));
+      const hb = new Map(((b as { name: string; g: number }[]) ?? []).map((h) => [flat(h.name), h]));
+      if (!ha.size) continue;
+      const added: string[] = [], removed: string[] = [];
+      for (const [nm, h] of hb) { const x = ha.get(nm); if (!x) added.push(`${h.name} ${h.g ?? ""}g`); else if (Number(x.g) !== Number(h.g)) { removed.push(`${x.name} ${x.g}g`); added.push(`${h.name} ${h.g}g`); } }
+      for (const [nm, h] of ha) if (!hb.has(nm)) removed.push(`${h.name} ${h.g ?? ""}g`);
+      if (added.length || removed.length) out.push({ label, added, removed });
+      continue;
+    }
+    if (a === null || a === undefined || a === "") continue; // 前の版に無かった項目は「違い」にしない
+    if (flat(a) === flat(b)) continue;
+    if (["efficacy", "usage", "precautions"].includes(k)) {
+      const pa = pieces(a), pb = pieces(b);
+      const pk = (x: string) => flat(x).replace(/[、。；;]$/, "");
+      const sa = new Set(pa.map(pk)), sb = new Set(pb.map(pk));
+      const added = pb.filter((x) => !sa.has(pk(x))), removed = pa.filter((x) => !sb.has(pk(x)));
+      if (added.length || removed.length) out.push({ label, added, removed });
+    } else out.push({ label, before: String(a), after: String(b) });
+  }
+  return out;
+}
+async function recordRevision(old: Record<string, unknown>, changes: Change[], newRevised: unknown, how: string) {
+  if (!changes.length) return;
+  await admin.from("kk_revisions").insert({ product_id: old.id, product_name: old.product_name, maker: old.maker, formula: old.formula,
+    old_revised: old.revised ?? null, new_revised: newRevised ?? old.revised ?? null, changes, how });
+}
+
+// ── 改訂見張り（1件ずつ、間をあけて） ──
+const revLine = (t: string) => { const m = t.normalize("NFKC").replace(/\s/g, "").match(/\d{4}年\d{1,2}月(改訂|作成)(\(第\d+版\))?/); return m ? m[0] : null; };
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+async function checkOne(p: Record<string, unknown>) {
+  const now = new Date().toISOString();
+  const mark = (note: string, extra: Record<string, unknown> = {}) => admin.from("kk_products").update({ checked_at: now, check_note: note, ...extra }).eq("id", p.id);
+  if (!p.source_url || !okUrl(String(p.source_url))) { await mark("出典がPMDAのページではないので、自動では確かめられません"); return "skip"; }
+  let got;
+  try { got = await fetchPmda(String(p.source_url)); }
+  catch (e) { await mark("読み込めませんでした：" + (e instanceof Error ? e.message : String(e))); return "error"; }
+  if (p.snapshot_hash && p.snapshot_hash === got.hash) { await mark("変わりなし"); return "same"; }
+  // 文章のページなら、改訂年月だけ先に見る（変わっていなければAIは使わない）
+  if (got.text) {
+    const line = revLine(got.text);
+    if (line && line === revLine(String(p.revised ?? ""))) { await mark("変わりなし", { snapshot_hash: got.hash }); return "same"; }
+  }
+  let n: Record<string, unknown>;
+  try { n = await extract(got); }
+  catch (e) { await mark("読み取れませんでした：" + (e instanceof Error ? e.message : String(e))); return "error"; }
+  const changes = diffProducts(p, n);
+  const upd: Record<string, unknown> = { snapshot_hash: got.hash, fetched_at: now };
+  for (const [k] of FIELDS) if (n[k] !== null && n[k] !== undefined && n[k] !== "" && !(k === "herbs" && !(n.herbs as unknown[]).length)) upd[k] = n[k];
+  for (const k of ["daily_dose_g", "extract_text", "maker_full", "number"]) if (n[k] !== null && n[k] !== undefined && n[k] !== "") upd[k] = n[k];
+  await recordRevision(p, changes, n.revised, "自動チェック");
+  await mark(changes.length ? "改訂あり" : "変わりなし", upd);
+  return changes.length ? "changed" : "checked"; // checked = AIで読んだが違いなし
+}
+async function runChecks(maxAi = 3) {
+  const { data } = await admin.from("kk_products").select("*").order("checked_at", { ascending: true, nullsFirst: true });
+  const res: Record<string, number> = { same: 0, checked: 0, changed: 0, error: 0, skip: 0, later: 0 };
+  let ai = 0;
+  const started = Date.now();
+  for (const p of data ?? []) {
+    if (ai >= maxAi || Date.now() - started > 100_000) { res.later++; continue; } // 残りは次の回に
+    const r = await checkOne(p);
+    res[r] = (res[r] ?? 0) + 1;
+    if (r === "changed" || r === "checked") ai++;
+    await sleep(3000); // PMDAに負担をかけないよう間をあける
+  }
+  return res;
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
   try {
+    const cronKey = req.headers.get("x-cron-key");
+    if (cronKey) {
+      const { data } = await admin.from("kk_config").select("value").eq("key", "cron_key").maybeSingle();
+      if (!data?.value || data.value !== cronKey) return json({ error: "合言葉が違います" }, 401);
+      return json(await runChecks());
+    }
     const user = await requireUser(req);
     if (!user) return json({ error: "ログインしてください" }, 401);
     const body = await req.json().catch(() => ({}));
@@ -252,17 +349,17 @@ Deno.serve(async (req) => {
     }
 
     if (a === "import") {
-      let src: { text?: string; pdf?: string }, url: string | null = null, kind = "";
+      let src: { text?: string; pdf?: string }, url: string | null = null, kind = "", hash: string | null = null;
       if (body.url) {
         if (!okUrl(body.url)) return json({ error: "読み込めるのはPMDA（pmda.go.jp）のページだけです" }, 400);
-        const got = await fetchPmda(body.url); src = got; url = got.url; kind = "PMDA 添付文書";
+        const got = await fetchPmda(body.url); src = got; url = got.url; kind = "PMDA 添付文書"; hash = got.hash;
       } else if (body.pdf) {
         src = { pdf: String(body.pdf) }; url = body.source_url ?? null; kind = "PDF（自分で選んだファイル）";
       } else if (body.text && String(body.text).trim().length > 50) {
         src = { text: String(body.text).slice(0, 120000) }; url = body.source_url ?? null; kind = "貼り付けた文章";
       } else return json({ error: "URL・PDF・文章のどれかを入れてください" }, 400);
       const p = await extract(src);
-      p.source_url = url; p.source_kind = kind; p.fetched_at = new Date().toISOString();
+      p.source_url = url; p.source_kind = kind; p.fetched_at = new Date().toISOString(); p.snapshot_hash = hash;
       return json({ product: p });
     }
 
@@ -270,6 +367,10 @@ Deno.serve(async (req) => {
       const o = clean(body.product ?? {});
       if (!o.fetched_at) o.fetched_at = new Date().toISOString();
       o.updated_at = new Date().toISOString();
+      if (body.product?.id && body.reimport) {
+        const { data: old } = await admin.from("kk_products").select("*").eq("id", body.product.id).maybeSingle();
+        if (old) await recordRevision(old, diffProducts(old, o), o.revised, "入れ直し");
+      }
       const q = body.product?.id
         ? admin.from("kk_products").update(o).eq("id", body.product.id).select().single()
         : admin.from("kk_products").upsert(o, { onConflict: "product_name" }).select().single();
@@ -279,6 +380,19 @@ Deno.serve(async (req) => {
     }
 
     if (a === "prices") return json(await priceStatus());
+
+    if (a === "revisions") {
+      const { data, error } = await admin.from("kk_revisions").select("*").order("detected_at", { ascending: false }).limit(50);
+      if (error) throw error;
+      const { data: last } = await admin.from("kk_products").select("checked_at, check_note, product_name").order("checked_at", { ascending: false, nullsFirst: false }).limit(50);
+      return json({ revisions: data ?? [], unseen: (data ?? []).filter((r) => !r.seen).length, checks: last ?? [] });
+    }
+    if (a === "seenRevisions") {
+      const { error } = await admin.from("kk_revisions").update({ seen: true }).eq("seen", false);
+      if (error) throw error;
+      return json({ ok: true });
+    }
+    if (a === "checkNow") return json(await runChecks(2));
 
     if (a === "pricesUpload") {
       const rows: PriceRow[] = (Array.isArray(body.rows) ? body.rows : []).slice(0, 5000).map((r: Record<string, unknown>) => ({
