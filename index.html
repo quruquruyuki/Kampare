@@ -1,0 +1,395 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="漢方くらべ">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="theme-color" content="#ffffff">
+<title>漢方くらべ</title>
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="icon" type="image/svg+xml" href="icon.svg">
+<style>
+  :root { --fg:#37352f; --sub:#787774; --line:#e9e9e7; --bg:#fff; --soft:#f7f6f3; --red:#e03e3e; --blue:#2383e2; --brown:#7a5c2e; --mark:#fbe7a1; --markline:#e0b532; --amberbg:#fbf3db; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html, body { touch-action:manipulation; }
+  body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"Hiragino Sans",sans-serif; color:var(--fg); background:var(--bg); font-size:16px; line-height:1.55; }
+  header { position:sticky; top:0; background:rgba(255,255,255,.95); backdrop-filter:blur(8px); border-bottom:1px solid var(--line);
+    padding:calc(env(safe-area-inset-top) + 10px) 16px 10px; display:flex; align-items:center; gap:8px; z-index:5; }
+  header h1 { font-size:18px; margin:0; flex:1; }
+  button { font:inherit; color:inherit; background:none; border:1px solid var(--line); border-radius:8px; padding:8px 12px; cursor:pointer; }
+  button.primary { background:var(--fg); color:#fff; border-color:var(--fg); }
+  button:disabled { opacity:.4; }
+  .icon { border:none; font-size:20px; padding:6px 8px; }
+  main { padding:16px; padding-bottom:calc(env(safe-area-inset-bottom) + 40px); max-width:980px; margin:0 auto; }
+  .hidden { display:none !important; }
+  .hint { color:var(--sub); font-size:13px; line-height:1.6; }
+  textarea, input, select { font-size:16px !important; width:100%; font-family:inherit; line-height:1.6; border:1px solid var(--line); border-radius:8px; padding:10px 12px; background:#fff; color:inherit; }
+  textarea { min-height:84px; resize:vertical; }
+  .err { color:var(--red); font-size:13px; margin-top:8px; }
+  .spin { width:14px; height:14px; border:2px solid var(--line); border-top-color:var(--fg); border-radius:50%; animation:sp 1s linear infinite; display:inline-block; vertical-align:-2px; }
+  @keyframes sp { to { transform:rotate(360deg); } }
+  .login { max-width:360px; margin:60px auto 0; }
+  .login input { margin-top:10px; }
+  .login button { width:100%; margin-top:14px; padding:12px; }
+
+  .search { display:flex; gap:8px; }
+  .search input { flex:1; }
+  .chips { display:flex; flex-wrap:wrap; gap:6px; margin:12px 0 4px; }
+  .chip { border-radius:999px; padding:4px 12px; font-size:14px; background:var(--soft); border-color:var(--soft); }
+  .chip small { color:var(--sub); margin-left:4px; }
+  .notice { background:var(--amberbg); border-radius:10px; padding:10px 12px; font-size:13px; margin:14px 0; line-height:1.6; }
+  .sumline { margin:16px 0 8px; font-size:15px; }
+  .sumline b { font-size:18px; }
+  .diffs { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:10px; }
+  .diffs span { background:var(--mark); border-radius:6px; padding:2px 8px; font-size:13px; }
+  .empty { color:var(--sub); padding:24px 0; text-align:center; }
+
+  .wrap { overflow-x:auto; border:1px solid var(--line); border-radius:10px; -webkit-overflow-scrolling:touch; }
+  table { border-collapse:separate; border-spacing:0; width:100%; font-size:14px; }
+  th, td { padding:8px 10px; border-bottom:1px solid var(--line); vertical-align:top; text-align:left; }
+  thead th { background:var(--soft); position:sticky; top:0; min-width:150px; }
+  thead th button { border:none; padding:0; text-align:left; font-weight:700; }
+  thead th small { display:block; color:var(--sub); font-weight:400; font-size:12px; }
+  tbody th { position:sticky; left:0; background:#fff; font-weight:600; white-space:nowrap; color:var(--sub); font-size:13px; z-index:1; border-right:1px solid var(--line); }
+  thead th:first-child { left:0; z-index:2; min-width:84px; }
+  tr.group th, tr.group td { background:var(--soft); font-size:12px; color:var(--sub); padding:4px 10px; }
+  td.num { font-variant-numeric:tabular-nums; white-space:nowrap; }
+  td.diff { background:var(--mark); box-shadow:inset 3px 0 0 var(--markline); }
+  td.missing { color:var(--sub); }
+  mark { background:var(--mark); padding:0 1px; border-radius:2px; }
+  td a { color:var(--blue); word-break:break-all; font-size:12px; }
+  .legend { font-size:12px; color:var(--sub); margin-top:8px; }
+  .legend i { display:inline-block; width:12px; height:12px; background:var(--mark); border-left:3px solid var(--markline); vertical-align:-2px; margin-right:4px; }
+
+  dialog { border:none; border-radius:16px; padding:0; width:min(560px, 94vw); max-height:88vh; }
+  dialog::backdrop { background:rgba(0,0,0,.35); }
+  .sheet { padding:18px; overflow:auto; max-height:88vh; }
+  .shead { display:flex; align-items:center; margin-bottom:8px; }
+  .shead h3 { flex:1; margin:0; font-size:17px; }
+  .tabs { display:flex; gap:6px; margin:6px 0 12px; }
+  .tabs button { flex:1; font-size:14px; }
+  .tabs button.on { background:var(--fg); color:#fff; border-color:var(--fg); }
+  label { display:block; font-size:13px; color:var(--sub); margin:12px 0 4px; }
+  .row2 { display:flex; gap:8px; } .row2 > div { flex:1; }
+  .herbrow { display:flex; gap:6px; margin-bottom:6px; } .herbrow input:first-child { flex:2; } .herbrow input:nth-child(2) { flex:1; } .herbrow button { flex:none; }
+  .actions { display:flex; gap:8px; margin-top:16px; } .actions button { flex:1; padding:12px; }
+  #toast { position:fixed; left:50%; bottom:calc(env(safe-area-inset-bottom) + 24px); transform:translateX(-50%); background:var(--fg); color:#fff; padding:10px 16px; border-radius:10px; font-size:14px; opacity:0; pointer-events:none; transition:opacity .2s; z-index:50; max-width:90vw; }
+  #toast.on { opacity:1; } #toast.bad { background:var(--red); }
+</style>
+</head>
+<body>
+<header>
+  <h1>漢方くらべ</h1>
+  <button class="icon hidden" id="addBtn" title="製品を追加">＋</button>
+  <button class="icon hidden" id="menuBtn" title="設定">⋯</button>
+</header>
+<main>
+  <section id="login" class="hidden">
+    <div class="login">
+      <h2>漢方くらべ</h2>
+      <p class="hint">同じ処方を各社で並べて、違うところだけ目立たせます。</p>
+      <input id="lEmail" type="email" placeholder="メールアドレス" autocomplete="username">
+      <input id="lPass" type="password" placeholder="パスワード" autocomplete="current-password">
+      <button class="primary" id="lBtn">ログイン</button>
+      <div class="err" id="lErr"></div>
+    </div>
+  </section>
+
+  <section id="home" class="hidden">
+    <div class="search">
+      <input id="q" list="formulaList" placeholder="処方名（例：抑肝散加陳皮半夏）" enterkeyhint="search">
+      <datalist id="formulaList"></datalist>
+      <button class="primary" id="go">比べる</button>
+    </div>
+    <div class="chips" id="chips"></div>
+    <div class="notice">先生にお見せするときは、社内確認を通してからにしてください。中身は公開されている添付文書から取ったもので、最新版はPMDAで確かめてください。</div>
+    <div id="result"></div>
+  </section>
+</main>
+
+<!-- 製品を追加 -->
+<dialog id="add">
+  <div class="sheet">
+    <div class="shead"><h3 id="addTitle">製品を追加</h3><button class="icon" data-close>✕</button></div>
+    <div id="addStep1">
+      <div class="tabs">
+        <button data-tab="url" class="on">PMDAのURL</button>
+        <button data-tab="pdf">PDF</button>
+        <button data-tab="text">文章を貼る</button>
+      </div>
+      <div data-pane="url">
+        <input id="aUrl" type="url" placeholder="https://www.pmda.go.jp/PmdaSearch/bookSearch/01/…">
+        <p class="hint">PMDAの医療用医薬品の検索で製品を開き、添付文書のページのURLを貼ってください。PMDA以外のページは読み込みません。<br><a href="https://www.pmda.go.jp/PmdaSearch/iyakuSearch/" target="_blank" rel="noopener">PMDAの検索を開く</a></p>
+      </div>
+      <div data-pane="pdf" class="hidden">
+        <input id="aPdf" type="file" accept="application/pdf">
+        <label>出典のURL（わかれば）</label>
+        <input id="aPdfUrl" type="url" placeholder="https://www.pmda.go.jp/…">
+      </div>
+      <div data-pane="text" class="hidden">
+        <textarea id="aText" placeholder="添付文書の文章を貼り付け" style="min-height:160px"></textarea>
+        <label>出典のURL（わかれば）</label>
+        <input id="aTextUrl" type="url" placeholder="https://www.pmda.go.jp/…">
+      </div>
+      <div class="actions"><button class="primary" id="readBtn">読み取る</button></div>
+      <p class="hint">AIが添付文書から販売名・生薬・効能などを読み取ります。保存する前に中身を確かめられます。</p>
+      <div class="err" id="aErr"></div>
+    </div>
+    <div id="addStep2" class="hidden">
+      <p class="hint" id="eSrc"></p>
+      <div class="row2"><div><label>処方名</label><input id="eFormula"></div><div><label>会社</label><input id="eMaker"></div></div>
+      <label>販売名</label><input id="eName">
+      <div class="row2"><div><label>製品番号</label><input id="eNumber"></div><div><label>剤形</label><input id="eForm"></div></div>
+      <div class="row2"><div><label>1日量（g）</label><input id="eDose" inputmode="decimal"></div><div><label>エキス量（g）</label><input id="eExt" inputmode="decimal"></div></div>
+      <label>1日量の書き方</label><input id="eDoseText">
+      <label>エキス量の書き方</label><input id="eExtText">
+      <label>構成生薬（1日量あたり）</label>
+      <div id="eHerbs"></div>
+      <button id="eHerbAdd" style="font-size:14px">＋ 生薬を足す</button>
+      <label>効能又は効果</label><textarea id="eEff"></textarea>
+      <label>用法及び用量</label><textarea id="eUse"></textarea>
+      <div class="row2"><div><label>薬価</label><input id="ePrice" placeholder="例：10.30円/g"></div><div><label>薬価の出どころ</label><input id="ePriceSrc" placeholder="例：薬価基準 2026年4月"></div></div>
+      <label>性状</label><input id="eApp">
+      <div class="row2"><div><label>承認番号</label><input id="eAppr"></div><div><label>改訂年月</label><input id="eRev"></div></div>
+      <label>出典のURL</label><input id="eUrl" type="url">
+      <label>メモ</label><input id="eNote">
+      <div class="actions"><button id="eDel" class="hidden" style="color:var(--red)">消す</button><button class="primary" id="eSave">保存</button></div>
+      <div class="err" id="eErr"></div>
+    </div>
+  </div>
+</dialog>
+
+<!-- 設定 -->
+<dialog id="menu">
+  <div class="sheet">
+    <div class="shead"><h3>設定</h3><button class="icon" data-close>✕</button></div>
+    <p class="hint">黄色いところは、ほかの会社と違う値です。効能・用法の文は、全社に共通しない言い回しに色をつけています。</p>
+    <p class="hint">薬価は添付文書に載っていないので、薬価基準を見て手で入れてください。</p>
+    <p class="hint">データはSupabaseに保存し、読み込みに行くのはPMDAのページだけです。社内資料は使いません。</p>
+    <p class="hint" id="whoami" style="margin-top:18px"></p>
+    <button id="logout" style="width:100%">ログアウト</button>
+  </div>
+</dialog>
+
+<div id="toast"></div>
+
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script>
+const SB_URL = "https://oqtyorwlrnrcyjxiassg.supabase.co";
+const FN = SB_URL + "/functions/v1/kampo-kurabe";
+const sb = supabase.createClient(SB_URL, "sb_publishable_5KRsDfHG07lsUL7uUr6zpQ_2ehucxbJ");
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
+const toast = (t, bad=false, ms=2800) => { const e=$("toast"); e.textContent=t; e.classList.toggle("bad", bad); e.classList.add("on"); clearTimeout(e._t); e._t=setTimeout(()=>e.classList.remove("on"), ms); };
+const show = id => { for (const s of ["login","home"]) $(s).classList.toggle("hidden", s!==id); for (const b of ["menuBtn","addBtn"]) $(b).classList.toggle("hidden", id!=="home"); };
+for (const b of document.querySelectorAll("[data-close]")) b.onclick = () => b.closest("dialog").close();
+for (const d of document.querySelectorAll("dialog")) d.addEventListener("click", e => { if (e.target === d) d.close(); });
+for (const t of ["gesturestart","gesturechange"]) document.addEventListener(t, e => e.preventDefault(), { passive:false });
+
+async function api(body) {
+  const { data } = await sb.auth.getSession();
+  const token = data.session?.access_token;
+  if (!token) { show("login"); throw new Error("ログインしてください"); }
+  let r;
+  try { r = await fetch(FN, { method:"POST", headers:{ "Content-Type":"application/json", Authorization:"Bearer " + token }, body:JSON.stringify(body) }); }
+  catch { throw new Error("通信できませんでした。電波を確かめて、もう一度お試しください"); }
+  const d = await r.json().catch(() => ({}));
+  if (r.status === 401) show("login");
+  if (!r.ok || d.error) throw new Error(d.error || `エラー(${r.status})`);
+  return d;
+}
+
+// ===== 処方の一覧 =====
+let formulas = [], current = null;
+async function loadFormulas() {
+  try {
+    formulas = (await api({ action:"formulas" })).formulas;
+    $("formulaList").innerHTML = formulas.map(f => `<option value="${esc(f.formula)}">`).join("");
+    $("chips").innerHTML = formulas.map(f => `<button class="chip" data-f="${esc(f.formula)}">${esc(f.formula)}<small>${f.makers.length}社</small></button>`).join("");
+  } catch (e) { toast(e.message, true); }
+}
+$("chips").addEventListener("click", e => { const b = e.target.closest("[data-f]"); if (b) { $("q").value = b.dataset.f; compare(); } });
+$("go").onclick = () => compare();
+$("q").addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); compare(); } });
+
+async function compare() {
+  const f = $("q").value.trim(); if (!f) return;
+  $("result").innerHTML = `<div class="empty"><span class="spin"></span> 読み込み中…</div>`;
+  try { const d = await api({ action:"compare", formula:f }); current = d; render(); }
+  catch (e) { $("result").innerHTML = `<div class="err">${esc(e.message)}</div>`; }
+}
+
+// ===== 比べる =====
+const fmtNum = v => { if (v === null || v === undefined || v === "") return null; const n = +v; return Number.isFinite(n) ? (Number.isInteger(n) ? n.toFixed(1) : String(n)) : String(v); };
+const key = v => v === null || v === undefined || v === "" ? "" : String(v).replace(/\s/g, "");
+// 全社で同じかどうか。違うときは、多数派と違うセルに印をつける
+function diffMarks(vals) {
+  const ks = vals.map(key);
+  const present = ks.filter(k => k !== "");
+  if (vals.length < 2) return { diff:false, marks:ks.map(() => false) };
+  const allSame = ks.every(k => k === ks[0]);
+  if (allSame) return { diff:false, marks:ks.map(() => false) };
+  const cnt = {}; for (const k of ks) cnt[k] = (cnt[k] || 0) + 1;
+  const top = Math.max(...Object.values(cnt));
+  const majority = Object.keys(cnt).filter(k => cnt[k] === top);
+  const unique = majority.length === 1 && top > 1 ? majority[0] : null;
+  return { diff:true, marks:ks.map(k => unique === null ? true : k !== unique) };
+}
+// 効能・用法の文を言い回しごとに分けて、全社にないものに色をつける
+const phrases = t => String(t ?? "").replace(/\s/g, "").split(/(?<=[、。,，;；])/).filter(Boolean);
+const phraseKey = p => p.replace(/[、。,，;；]/g, "");
+function markText(texts) {
+  const sets = texts.filter(t => t).map(t => new Set(phrases(t).map(phraseKey)));
+  const anyDiff = sets.length > 1 && sets.some(s => [...s].some(p => !sets.every(o => o.has(p))));
+  return { diff:anyDiff, html:texts.map(t => {
+    if (!t) return `<span class="hint">記載なし</span>`;
+    if (sets.length < 2) return esc(t);
+    return phrases(t).map(p => sets.every(s => s.has(phraseKey(p))) ? esc(p) : `<mark>${esc(p)}</mark>`).join("");
+  }) };
+}
+const jstDate = s => { if (!s) return ""; const d = new Date(new Date(s).getTime() + 9*3600e3); return `${d.getUTCFullYear()}/${d.getUTCMonth()+1}/${d.getUTCDate()}`; };
+
+function render() {
+  const P = current.products;
+  if (!P.length) {
+    $("result").innerHTML = `<div class="empty">「${esc(current.formula)}」はまだ登録がありません。<br>右上の＋から、各社の添付文書を読み込んでください。</div>`;
+    return;
+  }
+  const diffNames = [];
+  const rows = [];
+  const scalar = (label, vals, show = v => v, num = false) => {
+    const { diff, marks } = diffMarks(vals);
+    if (diff) diffNames.push(label);
+    rows.push(`<tr><th>${label}</th>${vals.map((v, i) => {
+      const s = show(v);
+      return `<td class="${num ? "num " : ""}${marks[i] ? "diff " : ""}${s === null || s === "" ? "missing" : ""}">${s === null || s === "" ? "—" : esc(s)}</td>`;
+    }).join("")}</tr>`);
+  };
+  const group = t => rows.push(`<tr class="group"><th>${t}</th>${P.map(() => "<td></td>").join("")}</tr>`);
+
+  group("基本");
+  scalar("剤形", P.map(p => p.form));
+  scalar("1日量", P.map(p => p.daily_dose_text || (p.daily_dose_g != null ? p.daily_dose_g + "g" : null)), v => v, true);
+  scalar("エキス量", P.map(p => p.extract_g != null ? fmtNum(p.extract_g) + "g" : null), v => v, true);
+  scalar("薬価", P.map(p => p.price), v => v, true);
+
+  // 生薬：全社の生薬を合わせて並べる（1社目の順、その後に増えた分）
+  group("構成生薬（1日量あたり g）");
+  const names = [];
+  for (const p of P) for (const h of (p.herbs || [])) if (!names.includes(h.name)) names.push(h.name);
+  const herbDiff = [];
+  for (const n of names) {
+    const vals = P.map(p => { const h = (p.herbs || []).find(x => x.name === n); return h ? fmtNum(h.g) : null; });
+    const { diff, marks } = diffMarks(vals);
+    if (diff) herbDiff.push(n);
+    rows.push(`<tr><th>${esc(n)}</th>${vals.map((v, i) => `<td class="num ${marks[i] ? "diff" : ""} ${v === null ? "missing" : ""}">${v === null ? "入っていない" : esc(v)}</td>`).join("")}</tr>`);
+  }
+  scalar("生薬の合計", P.map(p => { const s = (p.herbs || []).reduce((a, h) => a + (+h.g || 0), 0); return s ? s.toFixed(1) : null; }), v => v, true);
+  if (herbDiff.length) diffNames.push("生薬：" + herbDiff.join("・"));
+
+  group("効能・用法");
+  for (const [label, k] of [["効能又は効果","efficacy"],["用法及び用量","usage"]]) {
+    const { diff, html } = markText(P.map(p => p[k]));
+    if (diff) diffNames.push(label.slice(0, 2));
+    rows.push(`<tr><th>${label}</th>${html.map(h => `<td style="min-width:200px">${h}</td>`).join("")}</tr>`);
+  }
+
+  group("出典");
+  rows.push(`<tr><th>改訂</th>${P.map(p => `<td>${esc(p.revised || "—")}</td>`).join("")}</tr>`);
+  rows.push(`<tr><th>出典</th>${P.map(p => `<td>${esc(p.source_kind || "")}${p.source_url ? `<br><a href="${esc(p.source_url)}" target="_blank" rel="noopener">${esc(p.source_url)}</a>` : ""}</td>`).join("")}</tr>`);
+  rows.push(`<tr><th>取得日</th>${P.map(p => `<td class="num">${jstDate(p.fetched_at)}</td>`).join("")}</tr>`);
+
+  const head = `<tr><th></th>${P.map((p, i) => `<th><button data-edit="${i}">${esc(p.maker || "?")}${p.number ? " " + esc(p.number) : ""}</button><small>${esc(p.product_name)}</small></th>`).join("")}</tr>`;
+  $("result").innerHTML = `
+    <div class="sumline"><b>${esc(current.formula)}</b>　${P.length}社</div>
+    ${P.length < 2 ? `<p class="hint">比べるには、ほかの会社の製品も＋から読み込んでください。</p>` :
+      diffNames.length ? `<div class="diffs">${diffNames.map(d => `<span>${esc(d)}</span>`).join("")}</div>` : `<p class="hint">登録されている項目では、違いは見つかりませんでした。</p>`}
+    <div class="wrap"><table><thead>${head}</thead><tbody>${rows.join("")}</tbody></table></div>
+    <div class="legend"><i></i>ほかの会社と違うところ。会社名を押すと中身を直せます。</div>`;
+}
+$("result").addEventListener("click", e => { const b = e.target.closest("[data-edit]"); if (b) openEdit(current.products[+b.dataset.edit]); });
+
+// ===== 追加・直す =====
+let tab = "url", editing = null;
+for (const b of document.querySelectorAll("[data-tab]")) b.onclick = () => {
+  tab = b.dataset.tab;
+  for (const x of document.querySelectorAll("[data-tab]")) x.classList.toggle("on", x === b);
+  for (const p of document.querySelectorAll("[data-pane]")) p.classList.toggle("hidden", p.dataset.pane !== tab);
+};
+$("addBtn").onclick = () => {
+  editing = null; $("addTitle").textContent = "製品を追加"; $("aErr").textContent = "";
+  $("addStep1").classList.remove("hidden"); $("addStep2").classList.add("hidden");
+  $("add").showModal();
+};
+const fileB64 = f => new Promise((ok, ng) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(",")[1]); r.onerror = ng; r.readAsDataURL(f); });
+$("readBtn").onclick = async () => {
+  const btn = $("readBtn"); $("aErr").textContent = "";
+  let body = { action:"import" };
+  try {
+    if (tab === "url") { const u = $("aUrl").value.trim(); if (!u) throw new Error("URLを入れてください"); body.url = u; }
+    else if (tab === "pdf") { const f = $("aPdf").files[0]; if (!f) throw new Error("PDFを選んでください"); if (f.size > 8e6) throw new Error("8MBより小さいPDFにしてください"); body.pdf = await fileB64(f); body.source_url = $("aPdfUrl").value.trim() || null; }
+    else { body.text = $("aText").value; body.source_url = $("aTextUrl").value.trim() || null; }
+  } catch (e) { $("aErr").textContent = e.message; return; }
+  btn.disabled = true; btn.innerHTML = `<span class="spin"></span> 読み取り中…（30秒ほど）`;
+  try { const d = await api(body); fillForm(d.product); }
+  catch (e) { $("aErr").textContent = e.message; }
+  finally { btn.disabled = false; btn.textContent = "読み取る"; }
+};
+function herbRow(h = { name:"", g:"" }) {
+  const d = document.createElement("div"); d.className = "herbrow";
+  d.innerHTML = `<input placeholder="生薬名" value="${esc(h.name)}"><input placeholder="g" inputmode="decimal" value="${esc(h.g ?? "")}"><button title="外す">✕</button>`;
+  d.querySelector("button").onclick = () => d.remove();
+  return d;
+}
+$("eHerbAdd").onclick = () => $("eHerbs").appendChild(herbRow());
+const F = { eFormula:"formula", eMaker:"maker", eName:"product_name", eNumber:"number", eForm:"form", eDose:"daily_dose_g", eExt:"extract_g", eDoseText:"daily_dose_text",
+  eExtText:"extract_text", eEff:"efficacy", eUse:"usage", ePrice:"price", ePriceSrc:"price_source", eApp:"appearance", eAppr:"approval_no", eRev:"revised", eUrl:"source_url", eNote:"note" };
+let draft = {};
+function fillForm(p) {
+  draft = { ...p };
+  for (const [id, k] of Object.entries(F)) $(id).value = p[k] ?? "";
+  $("eHerbs").innerHTML = ""; for (const h of (p.herbs || [])) $("eHerbs").appendChild(herbRow(h));
+  $("eSrc").textContent = `${p.source_kind || "手入力"}・取得 ${jstDate(p.fetched_at) || "今日"}。読み取りが正しいか、元の添付文書と見比べてから保存してください。`;
+  $("eDel").classList.toggle("hidden", !p.id); $("eErr").textContent = "";
+  $("addStep1").classList.add("hidden"); $("addStep2").classList.remove("hidden");
+}
+function openEdit(p) { editing = p; $("addTitle").textContent = "中身を見る・直す"; fillForm(p); $("add").showModal(); }
+$("eSave").onclick = async () => {
+  const p = { ...draft };
+  for (const [id, k] of Object.entries(F)) p[k] = $(id).value.trim();
+  p.herbs = [...$("eHerbs").children].map(r => { const [n, g] = r.querySelectorAll("input"); return { name:n.value.trim(), g:g.value.trim() === "" ? null : +g.value }; }).filter(h => h.name);
+  const btn = $("eSave"); btn.disabled = true;
+  try {
+    const d = await api({ action:"save", product:p });
+    toast("保存しました"); $("add").close();
+    await loadFormulas(); $("q").value = d.product.formula; compare();
+  } catch (e) { $("eErr").textContent = e.message; }
+  finally { btn.disabled = false; }
+};
+$("eDel").onclick = async () => {
+  if (!draft.id || !confirm(`「${draft.product_name}」を消しますか？`)) return;
+  try { await api({ action:"remove", id:draft.id }); toast("消しました"); $("add").close(); await loadFormulas(); compare(); }
+  catch (e) { $("eErr").textContent = e.message; }
+};
+
+// ===== ログイン =====
+$("lBtn").onclick = async () => {
+  $("lErr").textContent = "";
+  const { error } = await sb.auth.signInWithPassword({ email:$("lEmail").value.trim(), password:$("lPass").value });
+  if (error) { $("lErr").textContent = "ログインできませんでした：" + error.message; return; }
+  start();
+};
+$("logout").onclick = async () => { await sb.auth.signOut(); $("menu").close(); show("login"); };
+$("menuBtn").onclick = async () => { const { data } = await sb.auth.getUser(); $("whoami").textContent = data.user ? `ログイン中：${data.user.email}` : ""; $("menu").showModal(); };
+
+async function start() {
+  show("home"); await loadFormulas();
+  if (!$("q").value && formulas.length) { $("q").value = formulas[0].formula; compare(); }
+}
+sb.auth.getSession().then(({ data }) => { if (data.session) start(); else show("login"); });
+</script>
+</body>
+</html>
