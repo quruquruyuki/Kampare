@@ -12,6 +12,9 @@
 // 改訂見張り: 定期実行（pg_cron、毎週月曜 6:00 JST）から。ヘッダー x-cron-key が kk_config.cron_key と同じときだけ。
 //   登録した製品の出典（PMDAのページ）を1件ずつ間をあけて読み、前回から変わっていたら項目ごとの違いを kk_revisions に残す。
 //   手で新しい版を入れ直したとき（save で id あり）も、前の中身との違いを残す。
+//   設定（app_settings の app=kampo, key=revision_watch）がオン（true）のときだけ動く。初期値オフ。
+//   オフの間は定期実行が来ても何も読みに行かず、AIも呼ばずにすぐ終わる。「今すぐ確かめる」（checkNow）は手で押したときなので動く。
+//   watch（オン・オフを読む）/ setWatch（オン・オフを変える）
 // 使うシークレット: ALLOWED_EMAIL / ANTHROPIC_API_KEY（ほかのアプリと共通）
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
@@ -49,6 +52,19 @@ async function setting(key: string, fallback: string) {
   const { data } = await admin.from("app_settings").select("value").eq("app", "kampo").eq("key", key).maybeSingle();
   const v = data?.value;
   return typeof v === "string" && v.trim() ? v.trim() : fallback;
+}
+
+// 改訂見張りのオン・オフ（値が true のときだけオン。行が無い・読めないときはオフ）
+async function watchOn() {
+  const { data, error } = await admin.from("app_settings").select("value").eq("app", "kampo").eq("key", "revision_watch").maybeSingle();
+  if (error) return false;
+  return data?.value === true;
+}
+async function setWatchOn(on: boolean) {
+  const { error } = await admin.from("app_settings").upsert({ app: "kampo", key: "revision_watch", value: on,
+    note: "漢方くらべ：毎週月曜6時の改訂見張り（オンのときだけPMDAを確かめ、変わっていたらAIで読み直す。オフなら何もしない）", updated_at: new Date().toISOString() }, { onConflict: "app,key" });
+  if (error) throw error;
+  return on;
 }
 
 // 処方名をそろえる（「ツムラ」「エキス顆粒（医療用）」などを外す）
@@ -316,6 +332,7 @@ Deno.serve(async (req) => {
     if (cronKey) {
       const { data } = await admin.from("kk_config").select("value").eq("key", "cron_key").maybeSingle();
       if (!data?.value || data.value !== cronKey) return json({ error: "合言葉が違います" }, 401);
+      if (!(await watchOn())) return json({ skipped: true, reason: "改訂見張りはオフです（設定でオンにすると動きます）" });
       return json(await runChecks());
     }
     const user = await requireUser(req);
@@ -393,6 +410,8 @@ Deno.serve(async (req) => {
       return json({ ok: true });
     }
     if (a === "checkNow") return json(await runChecks(2));
+    if (a === "watch") return json({ on: await watchOn() });
+    if (a === "setWatch") return json({ on: await setWatchOn(body.on === true) });
 
     if (a === "pricesUpload") {
       const rows: PriceRow[] = (Array.isArray(body.rows) ? body.rows : []).slice(0, 5000).map((r: Record<string, unknown>) => ({

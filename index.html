@@ -75,6 +75,8 @@
   label { display:block; font-size:13px; color:var(--sub); margin:12px 0 4px; }
   .row2 { display:flex; gap:8px; } .row2 > div { flex:1; }
   .herbrow { display:flex; gap:6px; margin-bottom:6px; } .herbrow input:first-child { flex:2; } .herbrow input:nth-child(2) { flex:1; } .herbrow button { flex:none; }
+  .sw { display:flex; align-items:center; gap:12px; justify-content:space-between; margin:8px 0 4px; font-size:15px; color:var(--fg); }
+  .sw input { width:auto; flex:none; width:22px; height:22px; accent-color:var(--fg); }
   .actions { display:flex; gap:8px; margin-top:16px; } .actions button { flex:1; padding:12px; }
   .bell { position:relative; }
   .bell b { position:absolute; top:0; right:0; background:var(--red); color:#fff; font-size:11px; border-radius:999px; min-width:16px; height:16px; line-height:16px; text-align:center; padding:0 4px; }
@@ -176,7 +178,7 @@
 <dialog id="revs">
   <div class="sheet">
     <div class="shead"><h3>改訂のお知らせ</h3><button class="icon" data-close>✕</button></div>
-    <p class="hint">登録した製品の添付文書を毎週月曜の朝6時に確かめて、前の版から変わったところだけを出します。新しい版を自分で読み込み直したときも、ここに残ります。</p>
+    <p class="hint">設定で「改訂見張り」をオンにしているときだけ、登録した製品の添付文書を毎週月曜の朝6時に確かめて、前の版から変わったところだけを出します（今は<b id="watchState">…</b>）。新しい版を自分で読み込み直したときも、ここに残ります。</p>
     <div class="actions" style="margin-top:6px"><button id="checkNow">今すぐ確かめる</button></div>
     <p class="hint" id="checkInfo"></p>
     <div id="revList"></div>
@@ -188,6 +190,9 @@
   <div class="sheet">
     <div class="shead"><h3>設定</h3><button class="icon" data-close>✕</button></div>
     <p class="hint">黄色いところは、ほかの会社と違う値です。効能・用法の文は、全社に共通しない言い回しに色をつけています。</p>
+    <h4 style="margin:18px 0 4px">改訂見張り</h4>
+    <label class="sw"><span>毎週月曜の朝に添付文書を確かめる</span><input type="checkbox" id="watchSw"></label>
+    <p class="hint" id="watchInfo">オンにすると、毎週月曜の朝6時に登録した製品のPMDAのページを確かめ、前の版から変わっていたときだけAIで読み直して🔔に出します（1件数円〜数十円）。オフの間は何もしないので、お金はかかりません。🔔の「今すぐ確かめる」は、オフでも押したときだけ動きます。</p>
     <h4 style="margin:18px 0 4px">薬価</h4>
     <p class="hint" id="priceStatus">読み込み状況を確かめています…</p>
     <p class="hint">厚労省の「薬価基準収載品目リスト」の<b>内用薬</b>のExcelを読み込むと、販売名が一致する製品に薬価が自動で入ります。4月の改定などで新しいリストが出たら、読み込み直してください（前のものと入れ替わります）。手で入れた薬価があるときは、そちらを先に出します。<br>リストは厚労省のサイトで「薬価基準収載品目リスト」と検索すると出てきます。</p>
@@ -451,6 +456,8 @@ function renderRevs() {
 }
 $("bellBtn").onclick = async () => {
   $("revList").innerHTML = `<div class="empty"><span class="spin"></span></div>`; $("revs").showModal();
+  $("watchState").textContent = "…";
+  api({ action:"watch" }).then(d => $("watchState").textContent = d.on ? "オン" : "オフ").catch(() => $("watchState").textContent = "不明");
   await loadRevisions(); renderRevs();
   if (revData?.unseen) { try { await api({ action:"seenRevisions" }); $("bellN").classList.add("hidden"); } catch {} }
 };
@@ -472,7 +479,18 @@ $("lBtn").onclick = async () => {
   start();
 };
 $("logout").onclick = async () => { await sb.auth.signOut(); $("menu").close(); show("login"); };
-$("menuBtn").onclick = async () => { const { data } = await sb.auth.getUser(); $("whoami").textContent = data.user ? `ログイン中：${data.user.email}` : ""; $("menu").showModal(); showPriceStatus(); };
+$("menuBtn").onclick = async () => { const { data } = await sb.auth.getUser(); $("whoami").textContent = data.user ? `ログイン中：${data.user.email}` : ""; $("menu").showModal(); showPriceStatus(); showWatch(); };
+async function showWatch() {
+  const sw = $("watchSw"); sw.disabled = true;
+  try { const d = await api({ action:"watch" }); sw.checked = !!d.on; sw.disabled = false; }
+  catch (e) { toast(e.message, true); }
+}
+$("watchSw").onchange = async () => {
+  const sw = $("watchSw"), want = sw.checked; sw.disabled = true;
+  try { const d = await api({ action:"setWatch", on:want }); sw.checked = !!d.on; toast(d.on ? "改訂見張りをオンにしました（毎週月曜の朝6時）" : "改訂見張りをオフにしました"); }
+  catch (e) { sw.checked = !want; toast(e.message, true); }
+  finally { sw.disabled = false; }
+};
 async function showPriceStatus() {
   try {
     const d = await api({ action:"prices" });
