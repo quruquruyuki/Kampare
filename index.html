@@ -167,7 +167,17 @@
   <div class="sheet">
     <div class="shead"><h3>設定</h3><button class="icon" data-close>✕</button></div>
     <p class="hint">黄色いところは、ほかの会社と違う値です。効能・用法の文は、全社に共通しない言い回しに色をつけています。</p>
-    <p class="hint">薬価は添付文書に載っていないので、薬価基準を見て手で入れてください。</p>
+    <h4 style="margin:18px 0 4px">薬価</h4>
+    <p class="hint" id="priceStatus">読み込み状況を確かめています…</p>
+    <p class="hint">厚労省の「薬価基準収載品目リスト」の<b>内用薬</b>のExcelを読み込むと、販売名が一致する製品に薬価が自動で入ります。4月の改定などで新しいリストが出たら、読み込み直してください（前のものと入れ替わります）。手で入れた薬価があるときは、そちらを先に出します。<br>リストは厚労省のサイトで「薬価基準収載品目リスト」と検索すると出てきます。</p>
+    <label>Excelファイルを選ぶ</label>
+    <input id="pFile" type="file" accept=".xlsx,.xls,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel">
+    <label>またはExcelのURL（mhlw.go.jp）</label>
+    <input id="pUrl" type="url" placeholder="https://www.mhlw.go.jp/…/xxxx.xlsx">
+    <label>基準日（空なら表の中から探します）</label>
+    <input id="pBase" placeholder="例：令和8年4月1日">
+    <div class="actions"><button class="primary" id="pBtn">薬価を読み込む</button></div>
+    <div class="err" id="pErr"></div>
     <p class="hint">データはSupabaseに保存し、読み込みに行くのはPMDAのページだけです。社内資料は使いません。</p>
     <p class="hint" id="whoami" style="margin-top:18px"></p>
     <button id="logout" style="width:100%">ログアウト</button>
@@ -177,6 +187,7 @@
 <div id="toast"></div>
 
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
 <script>
 const SB_URL = "https://oqtyorwlrnrcyjxiassg.supabase.co";
 const FN = SB_URL + "/functions/v1/kampo-kurabe";
@@ -274,7 +285,15 @@ function render() {
   scalar("剤形", P.map(p => p.form));
   scalar("1日量", P.map(p => p.daily_dose_text || (p.daily_dose_g != null ? p.daily_dose_g + "g" : null)), v => v, true);
   scalar("エキス量", P.map(p => p.extract_g != null ? fmtNum(p.extract_g) + "g" : null), v => v, true);
-  scalar("薬価", P.map(p => p.price), v => v, true);
+  const priceOf = p => {
+    if (p.price) return { text:p.price, src:p.price_source || "手で入力" };
+    const a = (p.auto_price || []).filter(x => x.price != null);
+    if (!a.length) return { text:null, src:"" };
+    return { text:a.map(x => `${(+x.price).toFixed(2)}円/${x.spec || ""}`).join("、"), src:`薬価基準 ${x0(a).base_date || ""}`.trim() };
+  };
+  const x0 = a => a[0];
+  scalar("薬価", P.map(p => priceOf(p).text), v => v, true);
+  rows.push(`<tr><th>薬価の出どころ</th>${P.map(p => `<td class="hint">${esc(priceOf(p).src || "未入力")}</td>`).join("")}</tr>`);
 
   // 生薬：全社の生薬を合わせて並べる（1社目の順、その後に増えた分）
   group("構成生薬（1日量あたり g）");
@@ -383,7 +402,54 @@ $("lBtn").onclick = async () => {
   start();
 };
 $("logout").onclick = async () => { await sb.auth.signOut(); $("menu").close(); show("login"); };
-$("menuBtn").onclick = async () => { const { data } = await sb.auth.getUser(); $("whoami").textContent = data.user ? `ログイン中：${data.user.email}` : ""; $("menu").showModal(); };
+$("menuBtn").onclick = async () => { const { data } = await sb.auth.getUser(); $("whoami").textContent = data.user ? `ログイン中：${data.user.email}` : ""; $("menu").showModal(); showPriceStatus(); };
+async function showPriceStatus() {
+  try {
+    const d = await api({ action:"prices" });
+    $("priceStatus").textContent = d.count ? `読み込み済み：${d.count}品目（基準日 ${d.base_date || "不明"}、${jstDate(d.loaded_at)}に読み込み）` : "まだ薬価のリストを読み込んでいません。";
+  } catch (e) { $("priceStatus").textContent = e.message; }
+}
+// 厚労省の薬価基準収載品目リストの表から、漢方製剤の行だけを取り出す
+function parsePriceSheet(aoa) {
+  let baseDate = null, hi = -1, col = {};
+  for (let i = 0; i < Math.min(aoa.length, 40); i++) {
+    const r = (aoa[i] || []).map(c => String(c ?? "").normalize("NFKC").replace(/\s/g, ""));
+    const m = r.join(" ").match(/((令和|平成)\d+年\d+月\d+日|\d{4}年\d+月\d+日)[^ ]*適用/);
+    if (m && !baseDate) baseDate = m[1];
+    const name = r.findIndex(c => c.includes("品名"));
+    const price = r.findIndex(c => c === "薬価" || (c.startsWith("薬価") && !c.includes("コード") && !c.includes("収載") && !c.includes("基準")));
+    if (name >= 0 && price >= 0) { hi = i; col = { name, price, code:r.findIndex(c => c.includes("コード")), maker:r.findIndex(c => c.includes("メーカー") || c.includes("製造販売")), spec:r.findIndex(c => c.includes("規格")) }; break; }
+  }
+  const rows = [];
+  if (hi < 0) return { rows, baseDate };
+  for (const r of aoa.slice(hi + 1)) {
+    const name = String(r?.[col.name] ?? "").trim(); if (!name) continue;
+    const yj = col.code >= 0 ? String(r[col.code] ?? "").normalize("NFKC").trim() : "";
+    if (!(yj.startsWith("520") || name.includes("エキス"))) continue;
+    const pv = Number(String(r[col.price] ?? "").replace(/[,円]/g, ""));
+    rows.push({ yj, name, maker:col.maker >= 0 ? String(r[col.maker] ?? "").trim() : null, spec:col.spec >= 0 ? String(r[col.spec] ?? "").trim() : null, price:Number.isFinite(pv) ? pv : null });
+  }
+  return { rows, baseDate };
+}
+$("pBtn").onclick = async () => {
+  const btn = $("pBtn"); $("pErr").textContent = "";
+  const f = $("pFile").files[0], url = $("pUrl").value.trim(), base = $("pBase").value.trim();
+  if (!f && !url) { $("pErr").textContent = "Excelファイルを選ぶか、URLを入れてください"; return; }
+  btn.disabled = true; btn.innerHTML = `<span class="spin"></span> 読み込み中…`;
+  try {
+    let d;
+    if (f) {
+      const wb = XLSX.read(new Uint8Array(await f.arrayBuffer()), { type:"array" });
+      let rows = [], baseDate = base || null;
+      for (const n of wb.SheetNames) { const g = parsePriceSheet(XLSX.utils.sheet_to_json(wb.Sheets[n], { header:1, raw:true, defval:"" })); rows = rows.concat(g.rows); if (!baseDate) baseDate = g.baseDate; }
+      if (!rows.length) throw new Error("漢方製剤の行が見つかりませんでした。厚労省の「内用薬」のファイルか確かめてください");
+      d = await api({ action:"pricesUpload", rows, base_date:baseDate, source:`厚労省 薬価基準収載品目リスト（${f.name}）` });
+    } else d = await api({ action:"pricesUrl", url, base_date:base || null });
+    toast(`${d.count}品目の薬価を読み込みました`);
+    showPriceStatus(); if (current) compare();
+  } catch (e) { $("pErr").textContent = e.message; }
+  finally { btn.disabled = false; btn.textContent = "薬価を読み込む"; }
+};
 
 async function start() {
   show("home"); await loadFormulas();

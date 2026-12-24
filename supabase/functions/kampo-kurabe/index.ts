@@ -5,10 +5,13 @@
 //   import（PMDAの添付文書ページのURL、PDF、貼り付けた文章から項目を読み取る。保存はしない）
 //   save（確認した内容を保存）/ remove（消す）
 // データは公開されている添付文書から取り、出典URLと取得日を一緒に残す。
-// 読み込みに行くのは PMDA（pmda.go.jp）だけ。
+// 読み込みに行くのは PMDA（pmda.go.jp）と厚労省（mhlw.go.jp）だけ。
+//   prices（読み込んだ薬価の基準日と件数）/ pricesUpload（画面で読んだ厚労省Excelの行を保存）/ pricesUrl（厚労省のExcelのURLから読む）
+// 薬価は厚労省の「薬価基準収載品目リスト」（Excel）から。販売名で製品に結びつける。手で入れた薬価があればそちらを優先。
 // 使うシークレット: ALLOWED_EMAIL / ANTHROPIC_API_KEY（ほかのアプリと共通）
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
+import * as XLSX from "npm:xlsx@0.18.5";
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -55,6 +58,59 @@ function formulaOf(name: string) {
     .replace(/(丸|散)料$/, "$1")
     .replace(/[「」]/g, "")
     .trim();
+}
+
+// 販売名の照合用（全角半角・空白・（医療用）をそろえる）
+const nameKey = (s: string) => String(s ?? "").normalize("NFKC").replace(/\s/g, "").replace(/\(医療用\)/g, "").trim();
+
+// ── 薬価（厚労省の薬価基準収載品目リスト） ──
+type PriceRow = { yj: string; name: string; maker: string | null; spec: string | null; price: number | null };
+function parsePriceSheet(aoa: unknown[][]): { rows: PriceRow[]; baseDate: string | null } {
+  let baseDate: string | null = null;
+  let hi = -1, col: Record<string, number> = {};
+  for (let i = 0; i < Math.min(aoa.length, 40); i++) {
+    const r = (aoa[i] ?? []).map((c) => String(c ?? "").normalize("NFKC").replace(/\s/g, ""));
+    const line = r.join(" ");
+    const m = line.match(/((令和|平成)\d+年\d+月\d+日|\d{4}年\d+月\d+日)[^ ]*適用/);
+    if (m && !baseDate) baseDate = m[1];
+    const name = r.findIndex((c) => c === "品名" || c.includes("品名"));
+    const price = r.findIndex((c) => c === "薬価" || (c.startsWith("薬価") && !c.includes("コード") && !c.includes("収載") && !c.includes("基準")));
+    if (name >= 0 && price >= 0) {
+      hi = i;
+      col = { name, price, code: r.findIndex((c) => c.includes("コード")), maker: r.findIndex((c) => c.includes("メーカー") || c.includes("製造販売")), spec: r.findIndex((c) => c.includes("規格")) };
+      break;
+    }
+  }
+  if (hi < 0) return { rows: [], baseDate };
+  const rows: PriceRow[] = [];
+  for (const raw of aoa.slice(hi + 1)) {
+    const r = raw ?? [];
+    const name = String(r[col.name] ?? "").trim();
+    const yj = String(col.code >= 0 ? r[col.code] ?? "" : "").normalize("NFKC").trim();
+    if (!name) continue;
+    if (!(yj.startsWith("520") || name.includes("エキス"))) continue; // 漢方製剤だけ
+    const pv = Number(String(r[col.price] ?? "").replace(/[,円]/g, ""));
+    rows.push({ yj: yj || "name:" + nameKey(name), name, maker: col.maker >= 0 ? String(r[col.maker] ?? "").trim() || null : null, spec: col.spec >= 0 ? String(r[col.spec] ?? "").trim() || null : null, price: Number.isFinite(pv) ? pv : null });
+  }
+  return { rows, baseDate };
+}
+async function savePrices(rows: PriceRow[], baseDate: string | null, source: string) {
+  if (!rows.length) throw new Error("漢方製剤の行が見つかりませんでした。厚労省の「内用薬」のファイルか確かめてください");
+  const now = new Date().toISOString();
+  const byYj = new Map<string, PriceRow>();
+  for (const r of rows) byYj.set(r.yj, r); // 同じコードが2回あれば後の行
+  const recs = [...byYj.values()].map((r) => ({ ...r, name_key: nameKey(r.name), base_date: baseDate, source, loaded_at: now }));
+  const { error: de } = await admin.from("kk_prices").delete().neq("yj", "");
+  if (de) throw de;
+  for (let i = 0; i < recs.length; i += 500) {
+    const { error } = await admin.from("kk_prices").upsert(recs.slice(i, i + 500), { onConflict: "yj" });
+    if (error) throw error;
+  }
+  return { count: recs.length, base_date: baseDate, source };
+}
+async function priceStatus() {
+  const { data, count } = await admin.from("kk_prices").select("base_date, source, loaded_at", { count: "exact" }).limit(1);
+  return { count: count ?? 0, base_date: data?.[0]?.base_date ?? null, source: data?.[0]?.source ?? null, loaded_at: data?.[0]?.loaded_at ?? null };
 }
 
 // ── PMDAだけを読む ──
@@ -183,7 +239,16 @@ Deno.serve(async (req) => {
       if (!f) return json({ error: "処方名を入れてください" }, 400);
       const { data, error } = await admin.from("kk_products").select("*").eq("formula", f).order("maker");
       if (error) throw error;
-      return json({ formula: f, products: data ?? [] });
+      const products = data ?? [];
+      const keys = products.map((p) => nameKey(p.product_name));
+      if (keys.length) {
+        const { data: pr } = await admin.from("kk_prices").select("name, name_key, spec, price, base_date, source").in("name_key", keys);
+        for (const p of products) {
+          const hit = (pr ?? []).filter((x) => x.name_key === nameKey(p.product_name));
+          (p as Record<string, unknown>).auto_price = hit.length ? hit.map((x) => ({ spec: x.spec, price: x.price, base_date: x.base_date, source: x.source })) : null;
+        }
+      }
+      return json({ formula: f, products, price_status: await priceStatus() });
     }
 
     if (a === "import") {
@@ -211,6 +276,32 @@ Deno.serve(async (req) => {
       const { data, error } = await q;
       if (error) throw error;
       return json({ product: data });
+    }
+
+    if (a === "prices") return json(await priceStatus());
+
+    if (a === "pricesUpload") {
+      const rows: PriceRow[] = (Array.isArray(body.rows) ? body.rows : []).slice(0, 5000).map((r: Record<string, unknown>) => ({
+        yj: String(r.yj ?? "").trim() || "name:" + nameKey(String(r.name ?? "")), name: String(r.name ?? "").trim(),
+        maker: r.maker ? String(r.maker) : null, spec: r.spec ? String(r.spec) : null, price: Number.isFinite(Number(r.price)) ? Number(r.price) : null,
+      })).filter((r: PriceRow) => r.name);
+      return json(await savePrices(rows, body.base_date ? String(body.base_date) : null, String(body.source ?? "厚労省 薬価基準収載品目リスト")));
+    }
+
+    if (a === "pricesUrl") {
+      let u: URL;
+      try { u = new URL(String(body.url ?? "")); } catch { return json({ error: "URLを確かめてください" }, 400); }
+      if (u.protocol !== "https:" || !(u.hostname === "www.mhlw.go.jp" || u.hostname === "mhlw.go.jp")) return json({ error: "読み込めるのは厚労省（mhlw.go.jp）のファイルだけです" }, 400);
+      const r = await fetch(u.toString(), { headers: { "User-Agent": "Mozilla/5.0 (kampo-kurabe personal use)" } });
+      if (!r.ok) throw new Error(`厚労省のファイルを開けませんでした（${r.status}）`);
+      if (r.url && !/^https:\/\/(www\.)?mhlw\.go\.jp\//.test(r.url)) throw new Error("厚労省以外に移ったため読み込みを止めました");
+      const wb = XLSX.read(new Uint8Array(await r.arrayBuffer()), { type: "array" });
+      let rows: PriceRow[] = [], baseDate: string | null = body.base_date ? String(body.base_date) : null;
+      for (const n of wb.SheetNames) {
+        const got = parsePriceSheet(XLSX.utils.sheet_to_json(wb.Sheets[n], { header: 1, raw: true, defval: "" }) as unknown[][]);
+        rows = rows.concat(got.rows); if (!baseDate) baseDate = got.baseDate;
+      }
+      return json(await savePrices(rows, baseDate, "厚労省 薬価基準収載品目リスト（" + u.toString() + "）"));
     }
 
     if (a === "remove") {
