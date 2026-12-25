@@ -1,6 +1,6 @@
 {
-  "name": "漢方くらべ",
-  "short_name": "漢方くらべ",
+  "name": "Kampare",
+  "short_name": "Kampare",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
