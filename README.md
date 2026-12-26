@@ -15,3 +15,6 @@
 - 使うシークレット: ALLOWED_EMAIL / ANTHROPIC_API_KEY（ほかのアプリと共通）
 - AIのモデルは app_settings（app = kampo）の `extract_model` で変えられる（初期値 claude-sonnet-5-6）
 - 先生に見せるときは社内確認を通すこと（画面にも表示）
+
+## 動き
+全アプリ共通の動き（https://quruquruyuki.github.io/motion/）を読み込んでいます。ボタンの押し心地、読み込み中の文字、一覧の出方などが自動でつきます。止めたいときは `<html data-motion="off">`。
